@@ -1,0 +1,18 @@
+{
+  "name": "flow-credit-tracker-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome Extension MV3 for Google Flow Credit Tracker",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.24.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

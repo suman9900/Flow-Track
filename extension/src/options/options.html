@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flow Credit Tracker – Device Setup</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="container">
+      <h1>Google Flow Credit Tracker — Device Setup</h1>
+      <p class="subtitle">
+        Pair this Chrome installation to your team member profile. No Google passwords or cookies are ever collected.
+      </p>
+
+      <section class="card">
+        <h2>Current Device Identity</h2>
+        <div class="kv"><span>Local Device UUID:</span> <code id="deviceId">—</code></div>
+        <div class="kv"><span>Status:</span> <strong id="pairStatus">—</strong></div>
+        <div class="kv"><span>Assigned User:</span> <strong id="assignedUser">—</strong></div>
+        <div class="kv"><span>Device Name:</span> <strong id="deviceName">—</strong></div>
+      </section>
+
+      <section class="card">
+        <h2>Option 1: 1-Click Pairing Bundle (Recommended)</h2>
+        <p class="hint">Paste the pairing bundle copied from the Admin Dashboard.</p>
+        <textarea id="bundleInput" rows="3" placeholder="Paste pairing bundle here..."></textarea>
+        <div class="row">
+          <input id="bundleDeviceName" type="text" placeholder="Optional custom device name (e.g. Studio PC 2)" />
+          <button id="pairBundleBtn" class="btn primary">Pair with Bundle</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Option 2: Manual Server URL + Pairing Code</h2>
+        <label for="apiUrlInput">Backend API URL</label>
+        <input id="apiUrlInput" type="url" placeholder="http://localhost:8000" />
+        <label for="pairingCodeInput">One-Time Pairing Code</label>
+        <input id="pairingCodeInput" type="text" placeholder="FLT-XXXX-XXXX-XXXX" />
+        <label for="manualDeviceName">Device Name (optional)</label>
+        <input id="manualDeviceName" type="text" placeholder="e.g. Editing Desk 1" />
+        <button id="pairManualBtn" class="btn">Pair Manually</button>
+      </section>
+
+      <section class="card danger-zone">
+        <h2>Reset Local Pairing</h2>
+        <p class="hint">Clears the stored device token from this browser. Ask an admin to revoke the old device if needed.</p>
+        <button id="unpairBtn" class="btn danger">Clear Local Pairing</button>
+      </section>
+
+      <p id="feedback" class="feedback hidden"></p>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

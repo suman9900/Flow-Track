@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flow Credit Tracker</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header class="header">
+        <div>
+          <h1>Flow Credit Tracker</h1>
+          <p id="deviceIdLabel" class="muted mono">Device: ...</p>
+        </div>
+        <span id="statusBadge" class="badge">Loading</span>
+      </header>
+
+      <section id="unpairedNotice" class="panel warning hidden">
+        <p>This Chrome installation is not paired yet.</p>
+        <button id="openOptionsBtn" class="btn primary">Pair This Device</button>
+      </section>
+
+      <section id="pairedSection" class="hidden">
+        <div class="info-grid">
+          <div class="info-item">
+            <span class="label">Assigned User</span>
+            <strong id="assignedUser">—</strong>
+          </div>
+          <div class="info-item">
+            <span class="label">Device Name</span>
+            <strong id="deviceName">—</strong>
+          </div>
+          <div class="info-item">
+            <span class="label">Teammates on Flow</span>
+            <strong id="teammatesCount">0 active</strong>
+          </div>
+          <div class="info-item">
+            <span class="label">Queued Events</span>
+            <strong id="queueLength">0</strong>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="projectTagInput">Active Project / Client Tag (optional)</label>
+          <div class="row">
+            <input id="projectTagInput" type="text" placeholder="e.g. Client-X, Campaign-Q4" maxlength="80" />
+            <button id="saveTagBtn" class="btn">Save</button>
+          </div>
+        </div>
+
+        <div class="info-item compact">
+          <span class="label">Detector</span>
+          <span id="detectorStatus" class="mono">stub</span>
+        </div>
+
+        <div class="info-item compact">
+          <span class="label">Last Event</span>
+          <span id="lastEventLabel" class="muted">None yet</span>
+        </div>
+
+        <p id="errorBanner" class="error hidden"></p>
+
+        <div class="actions">
+          <button id="togglePauseBtn" class="btn">Pause Recording</button>
+          <button id="syncNowBtn" class="btn">Sync Now</button>
+        </div>
+        <div class="actions">
+          <button id="simulateBtn" class="btn secondary">Send Simulated Event</button>
+          <button id="optionsLinkBtn" class="btn secondary">Options</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

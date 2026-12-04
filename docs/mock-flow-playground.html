@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mock Flow Playground (Local Detector Test Surface)</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
+      .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+      .bar { display: flex; justify-content: space-between; align-items: center; background: #1e293b; padding: 12px 16px; border-radius: 10px; }
+      .card { background: #1e293b; padding: 16px; border-radius: 10px; display: flex; flex-direction: column; gap: 10px; }
+      select, button { padding: 8px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
+      button.primary { background: #2563eb; border-color: #2563eb; cursor: pointer; }
+      .result-card { padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid #334155; }
+      .pending { border-color: #f59e0b; }
+      .completed { border-color: #10b981; }
+      .failed { border-color: #ef4444; }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="bar">
+        <strong>Mock Flow Studio (Local Test Only)</strong>
+        <span data-mock-balance>1,250 credits</span>
+      </header>
+
+      <section class="card">
+        <div style="display:flex; gap:10px;">
+          <label>
+            Model:
+            <span data-mock-model>Veo 2</span>
+          </label>
+          <label>
+            Mode:
+            <span data-mock-mode>text_to_video</span>
+          </label>
+          <span data-mock-quote>25 credits</span>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="genBtn" data-mock-generate class="primary">Generate (Mock)</button>
+          <button id="failBtn">Simulate Failure Next</button>
+        </div>
+      </section>
+
+      <section id="results" data-mock-results class="card">
+        <strong>Outputs</strong>
+      </section>
+    </main>
+
+    <script>
+      let shouldFail = false;
+      let balance = 1250;
+      const results = document.getElementById("results");
+      const balanceEl = document.querySelector("[data-mock-balance]");
+
+      document.getElementById("failBtn").addEventListener("click", () => {
+        shouldFail = !shouldFail;
+        document.getElementById("failBtn").textContent = shouldFail ? "Failure Mode: ON" : "Simulate Failure Next";
+      });
+
+      document.getElementById("genBtn").addEventListener("click", () => {
+        const card = document.createElement("div");
+        card.className = "result-card pending";
+        card.setAttribute("data-mock-status", "pending");
+        card.textContent = "Generating clip...";
+        results.appendChild(card);
+
+        setTimeout(() => {
+          if (shouldFail) {
+            card.className = "result-card failed";
+            card.setAttribute("data-mock-status", "failed");
+            card.textContent = "Generation failed (mock).";
+          } else {
+            balance -= 25;
+            balanceEl.textContent = `${balance.toLocaleString()} credits`;
+            card.className = "result-card completed";
+            card.setAttribute("data-mock-status", "completed");
+            card.textContent = "Completed clip (mock output).";
+          }
+        }, 1200);
+      });
+    </script>
+  </body>
+</html>
