@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type DeviceAdminItem, type PairingCodeCreateResponse, type UserDetail } from "../api/client";
+import { formatDateTimeInIndia } from "../utils/date";
 
 export function UsersDevicesTab({
   users,
@@ -194,7 +195,7 @@ export function UsersDevicesTab({
                     {d.status === "active" ? (d.is_online ? "Online" : "Offline") : d.status}
                   </span>
                 </td>
-                <td>{d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : "Never"}</td>
+                <td>{d.last_seen_at ? formatDateTimeInIndia(d.last_seen_at) : "Never"}</td>
                 <td className="form-row" style={{ marginBottom: 0 }}>
                   <select
                     value={d.user_id}

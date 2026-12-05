@@ -138,7 +138,7 @@ class CreditRateOut(ORMModel):
 
 # --- Balance Snapshots & Reconciliation ---
 class BalanceSnapshotCreateRequest(BaseModel):
-    account_label: str = Field(default="shared_google_account", max_length=120)
+    account_label: str = Field(default="Google account not detected", max_length=120)
     observed_at: Optional[datetime] = None
     balance: Decimal = Field(ge=0)
     source: Literal["manual_admin", "official_google_one", "ui_observed", "csv_import"] = "manual_admin"

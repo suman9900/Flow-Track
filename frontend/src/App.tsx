@@ -7,7 +7,6 @@ import {
   type AdminEventItem,
   type AuditLogItem,
   type BalanceSnapshotOut,
-  type CreditRateOut,
   type DashboardSummaryResponse,
   type DeviceAdminItem,
   type ReconciliationOut,
@@ -16,7 +15,7 @@ import {
 import { AuditLogTab } from "./components/AuditLogTab";
 import { EventsTab } from "./components/EventsTab";
 import { OverviewTab } from "./components/OverviewTab";
-import { RatesReconciliationTab } from "./components/RatesReconciliationTab";
+import { ReconciliationTab } from "./components/ReconciliationTab";
 import { UsersDevicesTab } from "./components/UsersDevicesTab";
 
 type TabId = "overview" | "users" | "events" | "reconciliation" | "audit";
@@ -34,7 +33,6 @@ export function App() {
   const [users, setUsers] = useState<UserDetail[]>([]);
   const [devices, setDevices] = useState<DeviceAdminItem[]>([]);
   const [events, setEvents] = useState<AdminEventItem[]>([]);
-  const [rates, setRates] = useState<CreditRateOut[]>([]);
   const [snapshots, setSnapshots] = useState<BalanceSnapshotOut[]>([]);
   const [reconciliations, setReconciliations] = useState<ReconciliationOut[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
@@ -46,12 +44,11 @@ export function App() {
     }
     setLoading(true);
     try {
-      const [s, u, d, e, r, sn, rec, aud] = await Promise.all([
+      const [s, u, d, e, sn, rec, aud] = await Promise.all([
         api.summary(),
         api.users(),
         api.devices(),
         api.events(),
-        api.rates(),
         api.snapshots(),
         api.reconciliations(),
         api.auditLog(),
@@ -60,7 +57,6 @@ export function App() {
       setUsers(u);
       setDevices(d);
       setEvents(e);
-      setRates(r);
       setSnapshots(sn);
       setReconciliations(rec);
       setAuditLogs(aud);
@@ -136,7 +132,7 @@ export function App() {
           <Activity size={16} /> Events Ledger
         </button>
         <button className={`nav-btn ${tab === "reconciliation" ? "active" : ""}`} onClick={() => setTab("reconciliation")}>
-          <Scale size={16} /> Rates & Reconciliation
+          <Scale size={16} /> Reconciliation
         </button>
         <button className={`nav-btn ${tab === "audit" ? "active" : ""}`} onClick={() => setTab("audit")}>
           <History size={16} /> Audit Log
@@ -162,8 +158,7 @@ export function App() {
         {tab === "users" && <UsersDevicesTab users={users} devices={devices} onRefresh={loadAll} />}
         {tab === "events" && <EventsTab events={events} users={users} onRefresh={loadAll} />}
         {tab === "reconciliation" && (
-          <RatesReconciliationTab
-            rates={rates}
+          <ReconciliationTab
             snapshots={snapshots}
             devices={devices}
             reconciliations={reconciliations}

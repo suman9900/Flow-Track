@@ -130,12 +130,13 @@ export async function submitEventsBatchApi(
 export async function submitUiBalanceSnapshotApi(
   apiBaseUrl: string,
   deviceToken: string,
-  payload: { balance: string; evidence_note?: string },
+  payload: { account_label: string; balance: string; evidence_note?: string },
 ): Promise<void> {
   await requestJson(`${apiBaseUrl.replace(/\/+$/, "")}/api/v1/device/balance-snapshots`, {
     method: "POST",
     headers: { Authorization: `Bearer ${deviceToken}` },
     body: JSON.stringify({
+      account_label: payload.account_label,
       balance: payload.balance,
       source: "ui_observed",
       evidence_note: payload.evidence_note,

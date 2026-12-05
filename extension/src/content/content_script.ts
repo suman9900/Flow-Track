@@ -2,6 +2,10 @@ import { buildGenerationEvent } from "../shared/event_builder.js";
 import { getOrCreateDeviceId, getProjectTag, getSelectorManifest } from "../shared/storage.js";
 import type { GenerationEventPayload } from "../shared/types.js";
 import {
+  formatGoogleAccountLabel,
+  readVisibleGoogleAccountIdentity,
+} from "./account_identity.js";
+import {
   BUNDLED_SELECTOR_MANIFEST,
   evaluateDetectorHealth,
   getProbes,
@@ -37,6 +41,7 @@ async function initFlowObserver(): Promise<void> {
   let activeEvent: GenerationEventPayload | null = null;
   let orphanTimer: number | undefined;
   let lastObservedBalance: string | null = null;
+  let lastObservedAccountLabel: string | null = null;
   let balanceCaptureTimer: number | undefined;
 
   async function emitEvent(event: GenerationEventPayload): Promise<void> {
@@ -47,13 +52,16 @@ async function initFlowObserver(): Promise<void> {
     if (!probes.balanceBadge) return;
     const el = document.querySelector(probes.balanceBadge);
     const val = parseNumericText(el?.textContent);
-    if (!val || val === lastObservedBalance) return;
+    const accountLabel = formatGoogleAccountLabel(readVisibleGoogleAccountIdentity(document));
+    if (!val || (val === lastObservedBalance && accountLabel === lastObservedAccountLabel)) return;
     await chrome.runtime.sendMessage({
       type: "UI_BALANCE_SNAPSHOT",
       balance: val,
+      accountLabel,
       note: `Observed in ${window.location.origin} (${manifest.version})`,
     });
     lastObservedBalance = val;
+    lastObservedAccountLabel = accountLabel;
   }
 
   if (probes.balanceBadge) {

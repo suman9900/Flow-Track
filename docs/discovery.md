@@ -30,6 +30,7 @@
   - Visible mode & settings (aspect ratio, output count selector, duration/quality badge)
   - Visible pre-submit credit quote badge, if shown in DOM (`ui_quote_credits`)
   - Visible shared-account balance badge in the Flow header, if shown in DOM (logged only as a `ui_observed` snapshot, never claimed as per-user billing)
+- Visible Google profile name and email from the account control, attached to balance snapshots for account attribution.
 - Visible generation card lifecycle transitions in the DOM (`pending` -> `completed` / `failed` / `cancelled`) and observed output card count.
 - Tab correlation (`tab_session_id`) so concurrent tabs on the same computer do not cross-correlate results.
 

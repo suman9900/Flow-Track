@@ -26,6 +26,36 @@ def _pair_user_device(
     return u["id"], paired["device_token"]
 
 
+def test_balance_snapshots_include_account_label(
+    client: TestClient,
+    admin_headers: dict[str, str],
+) -> None:
+    named_snapshot = client.post(
+        "/api/v1/admin/balance-snapshots",
+        headers=admin_headers,
+        json={"account_label": "Team Google One", "balance": "500", "source": "official_google_one"},
+    )
+    assert named_snapshot.status_code == 201
+    assert named_snapshot.json()["account_label"] == "Team Google One"
+
+    _user_id, device_token = _pair_user_device(client, admin_headers, "Snapshot User")
+    named_observed_snapshot = client.post(
+        "/api/v1/device/balance-snapshots",
+        headers={"Authorization": f"Bearer {device_token}"},
+        json={"account_label": "Priya Mehta (priya.mehta@gmail.com)", "balance": "475"},
+    )
+    assert named_observed_snapshot.status_code == 201
+    assert named_observed_snapshot.json()["account_label"] == "Priya Mehta (priya.mehta@gmail.com)"
+
+    observed_snapshot = client.post(
+        "/api/v1/device/balance-snapshots",
+        headers={"Authorization": f"Bearer {device_token}"},
+        json={"balance": "450"},
+    )
+    assert observed_snapshot.status_code == 201
+    assert observed_snapshot.json()["account_label"] == "Google account not detected"
+
+
 def test_event_idempotency_unknown_rate_and_retroactive_recalculation(
     client: TestClient,
     admin_headers: dict[str, str],

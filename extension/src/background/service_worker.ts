@@ -270,6 +270,7 @@ chrome.runtime.onMessage.addListener((msg: MessageRequest, _sender, sendResponse
           if (state.deviceToken && !(await getPaused())) {
             await submitUiBalanceSnapshotApi(state.apiBaseUrl, state.deviceToken, {
               balance: msg.balance,
+              account_label: msg.accountLabel,
               evidence_note: msg.note,
             });
           }

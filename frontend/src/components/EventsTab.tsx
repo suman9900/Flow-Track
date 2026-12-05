@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, getToken, type AdminEventItem, type UserDetail } from "../api/client";
+import { formatDateTimeInIndia } from "../utils/date";
 
 export function EventsTab({
   events,
@@ -85,7 +86,7 @@ export function EventsTab({
         <tbody>
           {filtered.map((ev) => (
             <tr key={ev.id}>
-              <td>{new Date(ev.detected_at).toLocaleString()}</td>
+              <td>{formatDateTimeInIndia(ev.detected_at)}</td>
               <td>
                 <strong>{ev.user_display_name}</strong>
                 <div className="kpi-sub">{ev.device_name}</div>

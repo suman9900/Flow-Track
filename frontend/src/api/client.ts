@@ -98,20 +98,6 @@ export interface AdminEventItem {
   } | null;
 }
 
-export interface CreditRateOut {
-  id: string;
-  product: string;
-  model: string;
-  mode: string | null;
-  settings_match_json: Record<string, unknown> | null;
-  priority: number;
-  credits_per_output: string;
-  effective_from: string;
-  effective_to: string | null;
-  evidence_url: string | null;
-  confidence: string;
-}
-
 export interface ReconciliationOut {
   id: string;
   start_snapshot_id: string;
@@ -226,23 +212,13 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  rates: () => apiFetch<CreditRateOut[]>("/api/v1/admin/rates"),
-  createRate: (payload: {
-    model: string;
-    mode?: string | null;
-    credits_per_output: string;
-    effective_from: string;
-    confidence: string;
-    evidence_url?: string;
-  }) =>
-    apiFetch<CreditRateOut>("/api/v1/admin/rates", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  recalculateEvents: () =>
-    apiFetch<{ recalculated: number }>("/api/v1/admin/events/recalculate", { method: "POST" }),
   snapshots: () => apiFetch<BalanceSnapshotOut[]>("/api/v1/admin/balance-snapshots"),
-  createSnapshot: (payload: { balance: string; source: string; evidence_note?: string }) =>
+  createSnapshot: (payload: {
+    account_label: string;
+    balance: string;
+    source: string;
+    evidence_note?: string;
+  }) =>
     apiFetch<BalanceSnapshotOut>("/api/v1/admin/balance-snapshots", {
       method: "POST",
       body: JSON.stringify(payload),

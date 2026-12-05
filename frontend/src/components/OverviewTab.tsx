@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import type { DashboardSummaryResponse } from "../api/client";
+import { formatDateTimeInIndia } from "../utils/date";
 
 export function OverviewTab({ summary }: { summary: DashboardSummaryResponse }) {
   const userChartData = summary.users.map((u) => ({
@@ -43,7 +44,7 @@ export function OverviewTab({ summary }: { summary: DashboardSummaryResponse }) 
           </div>
           <div className="kpi-sub">
             {summary.latest_balance_snapshot
-              ? `${summary.latest_balance_snapshot.source} • ${new Date(summary.latest_balance_snapshot.observed_at).toLocaleString()}`
+              ? `${summary.latest_balance_snapshot.source} • ${formatDateTimeInIndia(summary.latest_balance_snapshot.observed_at)}`
               : "Record a balance snapshot in Reconciliation"}
           </div>
         </div>

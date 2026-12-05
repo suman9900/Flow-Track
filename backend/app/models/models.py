@@ -151,7 +151,7 @@ class BalanceSnapshot(Base):
     __tablename__ = "balance_snapshots"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDColumn, primary_key=True, default=new_uuid)
-    account_label: Mapped[str] = mapped_column(String(120), nullable=False, default="shared_google_account")
+    account_label: Mapped[str] = mapped_column(String(120), nullable=False, default="Google account not detected")
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     balance: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="manual_admin")
