@@ -71,6 +71,17 @@ export function UsersDevicesTab({
     await onRefresh();
   }
 
+  async function handleDeleteUser(userId: string, displayName: string) {
+    if (!window.confirm(`Permanently delete ${displayName}? This works only when the user has no devices or accounting history.`)) return;
+    setError("");
+    try {
+      await api.deleteUser(userId);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete user");
+    }
+  }
+
   return (
     <div>
       {error && <div className="badge err" style={{ marginBottom: 12 }}>{error}</div>}
@@ -116,15 +127,24 @@ export function UsersDevicesTab({
                   </td>
                   <td>
                     {u.role !== "admin" && (
-                      <button
-                        className="btn sm"
-                        onClick={async () => {
-                          await api.updateUser(u.id, { active: !u.active });
-                          await onRefresh();
-                        }}
-                      >
-                        {u.active ? "Deactivate" : "Activate"}
-                      </button>
+                      <>
+                        <button
+                          className="btn sm"
+                          onClick={async () => {
+                            await api.updateUser(u.id, { active: !u.active });
+                            await onRefresh();
+                          }}
+                        >
+                          {u.active ? "Deactivate" : "Activate"}
+                        </button>
+                        <button
+                          className="btn sm danger"
+                          onClick={async () => handleDeleteUser(u.id, u.display_name)}
+                          style={{ marginLeft: 8 }}
+                        >
+                          Delete
+                        </button>
+                      </>
                     )}
                   </td>
                 </tr>

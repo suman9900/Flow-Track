@@ -12,6 +12,9 @@ function showFeedback(message: string, isError = false): void {
 
 function render(status: ExtensionStatusSnapshot): void {
   document.getElementById("deviceId")!.textContent = status.deviceId;
+  const deviceIdInput = document.getElementById("deviceIdInput") as HTMLInputElement;
+  if (!deviceIdInput.value) deviceIdInput.value = status.deviceId;
+
   document.getElementById("pairStatus")!.textContent = status.paired ? "Paired" : "Not paired";
   document.getElementById("assignedUser")!.textContent = status.assignedUser?.display_name ?? "—";
   document.getElementById("deviceName")!.textContent = status.deviceName ?? "—";
@@ -66,6 +69,23 @@ document.getElementById("unpairBtn")?.addEventListener("click", async () => {
   if (res.ok && res.data) {
     render(res.data);
     showFeedback("Local pairing cleared.");
+  }
+});
+
+document.getElementById("setDeviceIdBtn")?.addEventListener("click", async () => {
+  const deviceId = (document.getElementById("deviceIdInput") as HTMLInputElement).value.trim();
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!uuidPattern.test(deviceId)) {
+    showFeedback("Enter a valid UUID.", true);
+    return;
+  }
+
+  const res = await sendMsg<ExtensionStatusSnapshot>({ type: "SET_DEVICE_ID", deviceId });
+  if (res.ok && res.data) {
+    render(res.data);
+    showFeedback("Shared physical-PC UUID applied. Pair this browser again.");
+  } else {
+    showFeedback(res.error || "Failed to apply UUID", true);
   }
 });
 

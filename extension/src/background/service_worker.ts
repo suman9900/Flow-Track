@@ -23,6 +23,7 @@ import {
   setPaused,
   setProjectTag,
   setSelectorManifest,
+  setDeviceIdOverride,
   STORAGE_KEYS,
 } from "../shared/storage.js";
 import type {
@@ -44,9 +45,10 @@ type MessageRequest =
   | { type: "SET_PROJECT_TAG"; projectTag: string }
   | { type: "OBSERVE_EVENT"; event: GenerationEventPayload }
   | { type: "REPORT_DETECTOR_HEALTH"; report: DetectorHealthReport }
-  | { type: "UI_BALANCE_SNAPSHOT"; balance: string; note?: string }
+  | { type: "UI_BALANCE_SNAPSHOT"; balance: string; accountLabel: string; note?: string }
   | { type: "SIMULATE_EVENT"; model?: string; mode?: string; eventType?: string }
-  | { type: "SYNC_NOW" };
+  | { type: "SYNC_NOW" }
+  | { type: "SET_DEVICE_ID"; deviceId: string };
 
 async function enqueueEvent(event: GenerationEventPayload): Promise<void> {
   const queue = await getEventQueue();
@@ -303,6 +305,13 @@ chrome.runtime.onMessage.addListener((msg: MessageRequest, _sender, sendResponse
           await runHeartbeat();
           const flushed = await flushEventQueue();
           sendResponse({ ok: true, flushed, data: await getStatusSnapshot() });
+          break;
+        }
+        case "SET_DEVICE_ID": {
+          const { deviceId } = msg;
+          await setDeviceIdOverride(deviceId);
+          await clearPairingAuth();
+          sendResponse({ ok: true, data: await getStatusSnapshot() });
           break;
         }
       }

@@ -17,7 +17,7 @@ from app.core.security import (
     utc_now,
 )
 from app.db.session import get_db
-from app.models.models import AuditLog, Device, PairingCode, User
+from app.models.models import AuditLog, Device, GenerationEvent, PairingCode, User
 from app.schemas.schemas import (
     AuditLogItem,
     DeviceAdminItem,
@@ -396,3 +396,47 @@ def list_audit_log(
         stmt = stmt.where(AuditLog.action == action)
     entries = db.scalars(stmt).all()
     return [AuditLogItem.model_validate(e) for e in entries]
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(
+    user_id: uuid.UUID,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if user.id == admin.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own admin account")
+    if user.role == "admin":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admin accounts cannot be deleted")
+
+    device_count = db.scalar(select(func.count(Device.id)).where(Device.user_id == user.id)) or 0
+    if device_count:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete this user because paired devices or accounting history exist. Deactivate the user instead.",
+        )
+
+    event_count = db.scalar(select(func.count(GenerationEvent.id)).where(GenerationEvent.user_id == user.id)) or 0
+    if event_count:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete this user because accounting history exists. Deactivate the user instead.",
+        )
+
+    pairing_codes = db.scalars(select(PairingCode).where(PairingCode.target_user_id == user.id)).all()
+    for pairing in pairing_codes:
+        db.delete(pairing)
+
+    record_audit_event(
+        db,
+        action="user_deleted",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=admin.id,
+        metadata={"display_name": user.display_name},
+    )
+    db.delete(user)
+    db.commit()

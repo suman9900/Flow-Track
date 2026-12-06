@@ -48,6 +48,14 @@
         <button id="unpairBtn" class="btn danger">Clear Local Pairing</button>
       </section>
 
+      <section class="card">
+        <h2>Shared Physical-PC UUID</h2>
+        <p class="hint">Copy the UUID shown below into every browser on this PC. Changing it clears local pairing so you can pair again with a pairing bundle.</p>
+        <label for="deviceIdInput">Device UUID</label>
+        <input id="deviceIdInput" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+        <button id="setDeviceIdBtn" class="btn">Apply Shared UUID</button>
+      </section>
+
       <p id="feedback" class="feedback hidden"></p>
     </main>
     <script type="module" src="options.js"></script>

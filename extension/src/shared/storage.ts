@@ -27,9 +27,15 @@ export const STORAGE_KEYS = {
   ACTIVE_TEAMMATES_COUNT: "activeTeammatesCount",
   DETECTOR_HEALTH: "detectorHealth",
   LAST_EVENT: "lastEvent",
+  DEVICE_ID_OVERRIDE: "deviceIdOverride",
 } as const;
 
 export async function getOrCreateDeviceId(): Promise<string> {
+  const savedOverride = await chrome.storage.local.get(STORAGE_KEYS.DEVICE_ID_OVERRIDE);
+  if (typeof savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE] === "string" && savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE]) {
+    return savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE];
+  }
+
   const saved = await chrome.storage.local.get(STORAGE_KEYS.DEVICE_ID);
   if (typeof saved[STORAGE_KEYS.DEVICE_ID] === "string" && saved[STORAGE_KEYS.DEVICE_ID]) {
     return saved[STORAGE_KEYS.DEVICE_ID];
@@ -37,6 +43,15 @@ export async function getOrCreateDeviceId(): Promise<string> {
   const deviceId = crypto.randomUUID();
   await chrome.storage.local.set({ [STORAGE_KEYS.DEVICE_ID]: deviceId });
   return deviceId;
+}
+
+export async function setDeviceIdOverride(deviceId: string): Promise<void> {
+  const normalized = deviceId.trim();
+  if (!normalized) {
+    await chrome.storage.local.remove(STORAGE_KEYS.DEVICE_ID_OVERRIDE);
+    return;
+  }
+  await chrome.storage.local.set({ [STORAGE_KEYS.DEVICE_ID_OVERRIDE]: normalized });
 }
 
 export async function getPairingState(): Promise<PairingState> {

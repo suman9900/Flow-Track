@@ -153,6 +153,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (resp.status === 401) {
     setToken(null);
   }
+  if (resp.status === 204) return undefined as T;
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     try {
@@ -235,4 +236,8 @@ export const api = {
     }),
   auditLog: () => apiFetch<AuditLogItem[]>("/api/v1/admin/audit-log"),
   exportCsvUrl: () => "/api/v1/admin/reports/export",
+  deleteUser: (userId: string) =>
+    apiFetch<void>(`/api/v1/admin/users/${userId}`, {
+      method: "DELETE",
+    }),
 };

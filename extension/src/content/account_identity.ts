@@ -50,7 +50,7 @@ export function readVisibleGoogleAccountIdentity(doc: Document): GoogleAccountId
     '[aria-label*="Google Account" i], [data-account-email]',
   );
 
-  for (const element of elements) {
+  for (const element of Array.from(elements)) {
     if (element.getClientRects().length === 0) continue;
     candidates.push(
       element.getAttribute("aria-label") ?? "",
@@ -59,7 +59,7 @@ export function readVisibleGoogleAccountIdentity(doc: Document): GoogleAccountId
       element.getAttribute("data-name") ?? "",
       element.textContent ?? "",
     );
-    for (const image of element.querySelectorAll("img[alt]")) {
+    for (const image of Array.from(element.querySelectorAll("img[alt]"))) {
       candidates.push(image.getAttribute("alt") ?? "");
     }
   }
