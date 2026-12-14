@@ -18,17 +18,18 @@ import {
   getSelectorManifest,
   saveDetectorHealth,
   saveLastEvent,
+  saveLastGenerationCredits,
   savePairingState,
   setEventQueue,
   setPaused,
   setProjectTag,
   setSelectorManifest,
-  setDeviceIdOverride,
   STORAGE_KEYS,
 } from "../shared/storage.js";
 import type {
   DetectorHealthReport,
   ExtensionStatusSnapshot,
+  GenerationCreditAttribution,
   GenerationEventPayload,
   QueuedEvent,
 } from "../shared/types.js";
@@ -47,14 +48,21 @@ type MessageRequest =
   | { type: "REPORT_DETECTOR_HEALTH"; report: DetectorHealthReport }
   | { type: "UI_BALANCE_SNAPSHOT"; balance: string; accountLabel: string; note?: string }
   | { type: "SIMULATE_EVENT"; model?: string; mode?: string; eventType?: string }
-  | { type: "SYNC_NOW" }
-  | { type: "SET_DEVICE_ID"; deviceId: string };
+  | { type: "SYNC_NOW" };
 
 async function enqueueEvent(event: GenerationEventPayload): Promise<void> {
   const queue = await getEventQueue();
   queue.push({ payload: event, attempts: 0, nextRetryAt: Date.now() });
   await setEventQueue(queue);
   await saveLastEvent(event);
+}
+
+async function handleRejectedToken(): Promise<void> {
+  await clearPairingAuth();
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.LAST_HEARTBEAT_ERROR]:
+      "This device's pairing was revoked or removed. Pair it again in Options with a new code from the dashboard.",
+  });
 }
 
 async function flushEventQueue(): Promise<{ sent: number; remaining: number }> {
@@ -83,6 +91,13 @@ async function flushEventQueue(): Promise<{ sent: number; remaining: number }> {
     return { sent: ready.length, remaining: deferred.length };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "Upload failed";
+    if (err instanceof ApiError && err.status === 401) {
+      // The token was revoked or the device was removed: retrying can never succeed. Keep the
+      // queued events, drop the dead token, and wait for the device to be paired again.
+      await handleRejectedToken();
+      const kept = await getEventQueue();
+      return { sent: 0, remaining: kept.length };
+    }
     const retried: QueuedEvent[] = ready.map((item) => ({
       payload: item.payload,
       attempts: item.attempts + 1,
@@ -121,8 +136,12 @@ async function runHeartbeat(): Promise<void> {
       await setSelectorManifest(latest);
     }
   } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      await handleRejectedToken();
+      return;
+    }
     const message =
-      err instanceof ApiError && (err.status === 401 || err.status === 403)
+      err instanceof ApiError && err.status === 403
         ? `Device auth rejected (${err.message}). Re-pair in Options.`
         : err instanceof Error
           ? err.message
@@ -145,6 +164,7 @@ async function getStatusSnapshot(): Promise<ExtensionStatusSnapshot> {
     STORAGE_KEYS.ACTIVE_TEAMMATES_COUNT,
     STORAGE_KEYS.DETECTOR_HEALTH,
     STORAGE_KEYS.LAST_EVENT,
+    STORAGE_KEYS.LAST_GENERATION_CREDITS,
   ]);
 
   return {
@@ -162,6 +182,7 @@ async function getStatusSnapshot(): Promise<ExtensionStatusSnapshot> {
     selectorVersion: manifest?.version,
     detectorHealth: extra[STORAGE_KEYS.DETECTOR_HEALTH] as DetectorHealthReport | undefined,
     lastEvent: extra[STORAGE_KEYS.LAST_EVENT] as GenerationEventPayload | undefined,
+    lastGenerationCredits: extra[STORAGE_KEYS.LAST_GENERATION_CREDITS] as GenerationCreditAttribution | undefined,
   };
 }
 
@@ -269,14 +290,24 @@ chrome.runtime.onMessage.addListener((msg: MessageRequest, _sender, sendResponse
         }
         case "UI_BALANCE_SNAPSHOT": {
           const state = await getPairingState();
+          let attributed: GenerationCreditAttribution[] = [];
           if (state.deviceToken && !(await getPaused())) {
-            await submitUiBalanceSnapshotApi(state.apiBaseUrl, state.deviceToken, {
-              balance: msg.balance,
-              account_label: msg.accountLabel,
-              evidence_note: msg.note,
-            });
+            try {
+              const res = await submitUiBalanceSnapshotApi(state.apiBaseUrl, state.deviceToken, {
+                balance: msg.balance,
+                account_label: msg.accountLabel,
+                evidence_note: msg.note,
+              });
+              attributed = (res.attributed_events ?? []).map((a) => ({ ...a, observed_at: res.observed_at }));
+              if (attributed.length > 0) {
+                await saveLastGenerationCredits(attributed[attributed.length - 1]);
+              }
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 401) await handleRejectedToken();
+              throw err;
+            }
           }
-          sendResponse({ ok: true });
+          sendResponse({ ok: true, attributed });
           break;
         }
         case "SIMULATE_EVENT": {
@@ -305,13 +336,6 @@ chrome.runtime.onMessage.addListener((msg: MessageRequest, _sender, sendResponse
           await runHeartbeat();
           const flushed = await flushEventQueue();
           sendResponse({ ok: true, flushed, data: await getStatusSnapshot() });
-          break;
-        }
-        case "SET_DEVICE_ID": {
-          const { deviceId } = msg;
-          await setDeviceIdOverride(deviceId);
-          await clearPairingAuth();
-          sendResponse({ ok: true, data: await getStatusSnapshot() });
           break;
         }
       }

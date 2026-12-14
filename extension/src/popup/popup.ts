@@ -53,6 +53,21 @@ function renderStatus(status: ExtensionStatusSnapshot): void {
     lastEventLabel.textContent = "None yet";
   }
 
+  const lastCreditsLabel = document.getElementById("lastCreditsLabel")!;
+  const credits = status.lastGenerationCredits;
+  if (credits) {
+    const fmt = (raw: string) => {
+      const n = Number(raw);
+      return Number.isInteger(n) ? String(n) : n.toFixed(2);
+    };
+    const note = credits.method === "learned_match" ? " (settings price)" : "";
+    lastCreditsLabel.textContent =
+      `${fmt(credits.observed_credits)} credits${note} • ${fmt(credits.balance_before)} → ${fmt(credits.balance_after)}`;
+    lastCreditsLabel.title = credits.model ?? "";
+  } else {
+    lastCreditsLabel.textContent = "Waiting for balance change";
+  }
+
   const errorBanner = document.getElementById("errorBanner")!;
   if (status.lastHeartbeatError) {
     errorBanner.textContent = status.lastHeartbeatError;
@@ -66,9 +81,23 @@ function renderStatus(status: ExtensionStatusSnapshot): void {
 }
 
 async function refresh(): Promise<void> {
-  const res = await sendMsg<ExtensionStatusSnapshot>({ type: "GET_STATUS" });
-  if (res.ok && res.data) {
+  const fatalError = document.getElementById("fatalError")!;
+  try {
+    const res = await sendMsg<ExtensionStatusSnapshot>({ type: "GET_STATUS" });
+    if (!res || !res.ok || !res.data) {
+      throw new Error(res?.error || "No response from the extension's background service");
+    }
+    fatalError.classList.add("hidden");
     renderStatus(res.data);
+  } catch (err) {
+    // The background service worker is not running (extension broken, stale or reloaded half-way).
+    document.getElementById("statusBadge")!.textContent = "Not responding";
+    document.getElementById("statusBadge")!.className = "badge unpaired";
+    fatalError.textContent =
+      `The extension's background service is not responding (${err instanceof Error ? err.message : "unknown error"}). ` +
+      "Open chrome://extensions, find \"Google Flow Credit Tracker\" and click its reload button. " +
+      "Make sure the folder you loaded is extension/dist.";
+    fatalError.classList.remove("hidden");
   }
 }
 

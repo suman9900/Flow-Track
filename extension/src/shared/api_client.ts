@@ -1,6 +1,7 @@
 import type {
   AssignedUser,
   DetectorHealthReport,
+  GenerationCreditAttribution,
   GenerationEventPayload,
   SelectorManifest,
 } from "./types.js";
@@ -127,12 +128,19 @@ export async function submitEventsBatchApi(
   });
 }
 
+export interface UiBalanceSnapshotApiResponse {
+  id: string;
+  balance: string;
+  observed_at: string;
+  attributed_events?: GenerationCreditAttribution[];
+}
+
 export async function submitUiBalanceSnapshotApi(
   apiBaseUrl: string,
   deviceToken: string,
   payload: { account_label: string; balance: string; evidence_note?: string },
-): Promise<void> {
-  await requestJson(`${apiBaseUrl.replace(/\/+$/, "")}/api/v1/device/balance-snapshots`, {
+): Promise<UiBalanceSnapshotApiResponse> {
+  return requestJson<UiBalanceSnapshotApiResponse>(`${apiBaseUrl.replace(/\/+$/, "")}/api/v1/device/balance-snapshots`, {
     method: "POST",
     headers: { Authorization: `Bearer ${deviceToken}` },
     body: JSON.stringify({

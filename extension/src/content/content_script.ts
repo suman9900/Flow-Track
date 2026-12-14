@@ -1,6 +1,6 @@
 import { buildGenerationEvent } from "../shared/event_builder.js";
 import { getOrCreateDeviceId, getProjectTag, getSelectorManifest } from "../shared/storage.js";
-import type { GenerationEventPayload } from "../shared/types.js";
+import type { GenerationCreditAttribution, GenerationEventPayload } from "../shared/types.js";
 import {
   formatGoogleAccountLabel,
   readVisibleGoogleAccountIdentity,
@@ -13,6 +13,57 @@ import {
 } from "./selectors.js";
 
 const ORPHAN_TIMEOUT_MS = 10 * 60_000;
+const CREDIT_TOAST_MS = 8_000;
+
+function formatCredits(raw: string): string {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return raw;
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
+
+/** Small, non-blocking in-page notice showing what the last generation(s) cost. */
+function showCreditToast(attributions: GenerationCreditAttribution[]): void {
+  if (attributions.length === 0 || !document.body) return;
+
+  const toastId = "flow-credit-tracker-toast";
+  document.getElementById(toastId)?.remove();
+
+  const toast = document.createElement("div");
+  toast.id = toastId;
+  toast.setAttribute("role", "status");
+  Object.assign(toast.style, {
+    position: "fixed",
+    right: "16px",
+    bottom: "16px",
+    zIndex: "2147483647",
+    maxWidth: "320px",
+    padding: "10px 14px",
+    borderRadius: "10px",
+    background: "rgba(15, 23, 42, 0.95)",
+    color: "#f8fafc",
+    font: "13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif",
+    boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
+    border: "1px solid #334155",
+  });
+
+  const title = document.createElement("div");
+  title.textContent = "Flow Credit Tracker";
+  Object.assign(title.style, { fontWeight: "600", marginBottom: "4px", color: "#93c5fd" });
+  toast.appendChild(title);
+
+  for (const a of attributions) {
+    const line = document.createElement("div");
+    const note =
+      a.method === "learned_match" ? " (settings price)" : a.method === "learned_remainder" ? " (remainder)" : "";
+    line.textContent =
+      `This generation used ${formatCredits(a.observed_credits)} credits${note} ` +
+      `• balance ${formatCredits(a.balance_before)} → ${formatCredits(a.balance_after)}`;
+    toast.appendChild(line);
+  }
+
+  document.body.appendChild(toast);
+  window.setTimeout(() => toast.remove(), CREDIT_TOAST_MS);
+}
 
 /**
  * Conservative Flow UI content script.
@@ -50,18 +101,30 @@ async function initFlowObserver(): Promise<void> {
 
   async function maybeCaptureVisibleBalance(): Promise<void> {
     if (!probes.balanceBadge) return;
+    // DOM is read synchronously before the first await so callers capture the balance at call time.
     const el = document.querySelector(probes.balanceBadge);
     const val = parseNumericText(el?.textContent);
     const accountLabel = formatGoogleAccountLabel(readVisibleGoogleAccountIdentity(document));
     if (!val || (val === lastObservedBalance && accountLabel === lastObservedAccountLabel)) return;
-    await chrome.runtime.sendMessage({
-      type: "UI_BALANCE_SNAPSHOT",
-      balance: val,
-      accountLabel,
-      note: `Observed in ${window.location.origin} (${manifest.version})`,
-    });
     lastObservedBalance = val;
     lastObservedAccountLabel = accountLabel;
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: "UI_BALANCE_SNAPSHOT",
+        balance: val,
+        accountLabel,
+        note: `Observed in ${window.location.origin} (${manifest.version})`,
+      })) as { ok?: boolean; attributed?: GenerationCreditAttribution[] } | undefined;
+      if (res?.ok === false) throw new Error("balance upload rejected");
+      if (res?.attributed?.length) {
+        showCreditToast(res.attributed);
+      }
+    } catch {
+      // Upload failed (offline, unpaired, or the extension was reloaded): forget this value so the
+      // next balance change or generation click sends it again instead of losing it.
+      lastObservedBalance = null;
+      lastObservedAccountLabel = null;
+    }
   }
 
   if (probes.balanceBadge) {
@@ -88,6 +151,12 @@ async function initFlowObserver(): Promise<void> {
     }
 
     void (async () => {
+      // Capture the pre-generation balance immediately (synchronous DOM read) so the
+      // later balance drop can be attributed to this generation.
+      const preClickBalance = maybeCaptureVisibleBalance();
+      const uiQuoteCredits = probes.creditQuoteBadge
+        ? parseNumericText(document.querySelector(probes.creditQuoteBadge)?.textContent)
+        : null;
       const projectTag = await getProjectTag();
       const model = probes.modelLabel
         ? document.querySelector(probes.modelLabel)?.textContent?.trim() || null
@@ -95,11 +164,8 @@ async function initFlowObserver(): Promise<void> {
       const mode = probes.modeLabel
         ? document.querySelector(probes.modeLabel)?.textContent?.trim() || null
         : null;
-      const uiQuoteCredits = probes.creditQuoteBadge
-        ? parseNumericText(document.querySelector(probes.creditQuoteBadge)?.textContent)
-        : null;
 
-      await maybeCaptureVisibleBalance();
+      await preClickBalance;
 
       const ev = buildGenerationEvent({
         deviceUuid,

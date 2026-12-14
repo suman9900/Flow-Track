@@ -1,6 +1,7 @@
 import type {
   AssignedUser,
   DetectorHealthReport,
+  GenerationCreditAttribution,
   GenerationEventPayload,
   PairingState,
   QueuedEvent,
@@ -27,31 +28,47 @@ export const STORAGE_KEYS = {
   ACTIVE_TEAMMATES_COUNT: "activeTeammatesCount",
   DETECTOR_HEALTH: "detectorHealth",
   LAST_EVENT: "lastEvent",
-  DEVICE_ID_OVERRIDE: "deviceIdOverride",
+  LAST_GENERATION_CREDITS: "lastGenerationCredits",
 } as const;
 
-export async function getOrCreateDeviceId(): Promise<string> {
-  const savedOverride = await chrome.storage.local.get(STORAGE_KEYS.DEVICE_ID_OVERRIDE);
-  if (typeof savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE] === "string" && savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE]) {
-    return savedOverride[STORAGE_KEYS.DEVICE_ID_OVERRIDE];
-  }
+// Older versions let you type one "shared" ID into several browsers. That made the server treat them as a
+// single device, so pairing one browser silently logged the other one out. The key is only read to retire it.
+const LEGACY_DEVICE_ID_OVERRIDE = "deviceIdOverride";
 
-  const saved = await chrome.storage.local.get(STORAGE_KEYS.DEVICE_ID);
-  if (typeof saved[STORAGE_KEYS.DEVICE_ID] === "string" && saved[STORAGE_KEYS.DEVICE_ID]) {
-    return saved[STORAGE_KEYS.DEVICE_ID];
-  }
-  const deviceId = crypto.randomUUID();
-  await chrome.storage.local.set({ [STORAGE_KEYS.DEVICE_ID]: deviceId });
-  return deviceId;
+let deviceIdInFlight: Promise<string> | null = null;
+
+/** Every browser keeps its own random device ID, so each one pairs as a separate device. */
+export function getOrCreateDeviceId(): Promise<string> {
+  deviceIdInFlight ??= loadOrCreateDeviceId().finally(() => {
+    deviceIdInFlight = null;
+  });
+  return deviceIdInFlight;
 }
 
-export async function setDeviceIdOverride(deviceId: string): Promise<void> {
-  const normalized = deviceId.trim();
-  if (!normalized) {
-    await chrome.storage.local.remove(STORAGE_KEYS.DEVICE_ID_OVERRIDE);
-    return;
+async function loadOrCreateDeviceId(): Promise<string> {
+  const saved = await chrome.storage.local.get([STORAGE_KEYS.DEVICE_ID, LEGACY_DEVICE_ID_OVERRIDE]);
+  let ownId = typeof saved[STORAGE_KEYS.DEVICE_ID] === "string" ? (saved[STORAGE_KEYS.DEVICE_ID] as string) : "";
+  if (!ownId) {
+    ownId = crypto.randomUUID();
+    await chrome.storage.local.set({ [STORAGE_KEYS.DEVICE_ID]: ownId });
   }
-  await chrome.storage.local.set({ [STORAGE_KEYS.DEVICE_ID_OVERRIDE]: normalized });
+
+  const legacyShared = saved[LEGACY_DEVICE_ID_OVERRIDE];
+  if (typeof legacyShared === "string" && legacyShared) {
+    const toRemove: string[] = [LEGACY_DEVICE_ID_OVERRIDE];
+    if (legacyShared !== ownId) {
+      // This browser was pairing under another browser's ID. Its token belongs to that shared device,
+      // so drop the pairing: the user pairs again and this browser becomes its own device.
+      toRemove.push(
+        STORAGE_KEYS.SERVER_DEVICE_ID,
+        STORAGE_KEYS.DEVICE_TOKEN,
+        STORAGE_KEYS.PAIRED_AT,
+        STORAGE_KEYS.ASSIGNED_USER,
+      );
+    }
+    await chrome.storage.local.remove(toRemove);
+  }
+  return ownId;
 }
 
 export async function getPairingState(): Promise<PairingState> {
@@ -141,4 +158,8 @@ export async function saveDetectorHealth(report: DetectorHealthReport): Promise<
 
 export async function saveLastEvent(event: GenerationEventPayload): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_KEYS.LAST_EVENT]: event });
+}
+
+export async function saveLastGenerationCredits(attribution: GenerationCreditAttribution): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.LAST_GENERATION_CREDITS]: attribution });
 }

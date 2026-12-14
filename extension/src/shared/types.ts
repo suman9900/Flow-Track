@@ -88,4 +88,17 @@ export interface ExtensionStatusSnapshot {
   selectorVersion?: string;
   detectorHealth?: DetectorHealthReport;
   lastEvent?: GenerationEventPayload;
+  lastGenerationCredits?: GenerationCreditAttribution;
+}
+
+/** Credits charged for one generation, derived server-side from the shared balance drop. */
+export interface GenerationCreditAttribution {
+  event_id: string;
+  client_event_id?: string | null;
+  model?: string | null;
+  observed_credits: string;
+  method: string;
+  balance_before: string;
+  balance_after: string;
+  observed_at?: string;
 }

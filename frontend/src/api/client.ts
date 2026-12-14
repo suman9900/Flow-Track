@@ -74,6 +74,30 @@ export interface DashboardSummaryResponse {
   }[];
 }
 
+export interface UserDailyTrackPoint {
+  date: string;
+  total_generations: number;
+  videos_generated: number;
+  completed_count: number;
+  failed_count: number;
+  credits_used: string;
+}
+
+export interface UserTrackRecord {
+  user_id: string;
+  display_name: string;
+  active: boolean;
+  daily_credit_budget: string | null;
+  total_generations: number;
+  videos_generated: number;
+  completed_count: number;
+  failed_count: number;
+  total_credits_used: string;
+  active_days: number;
+  avg_credits_per_day: string;
+  daily: UserDailyTrackPoint[];
+}
+
 export interface AdminEventItem {
   id: string;
   user_id: string;
@@ -90,11 +114,20 @@ export interface AdminEventItem {
   detection_confidence: string;
   source: string;
   concurrent_window: boolean;
+  ui_quote_credits: string | null;
+  observed_credits: string | null;
+  observed_credits_method: string | null;
+  balance_before: string | null;
+  balance_after: string | null;
+  price_profile_key: string | null;
+  credit_breakdown: string | null;
+  chart_issue: string | null;
   estimate: {
     net_estimate: string | null;
     refund_status: string;
     needs_rate_review: boolean;
     manual_override_reason: string | null;
+    calculation_version: string;
   } | null;
 }
 
@@ -117,6 +150,33 @@ export interface ReconciliationOut {
   }[];
 }
 
+export interface PriceChartItem {
+  id: string;
+  model_name: string;
+  media_type: string;
+  resolution: string;
+  tiers_json: { up_to_seconds: number; credits_per_second: number }[];
+  min_seconds: string;
+  max_seconds: string;
+  is_default: boolean;
+  active: boolean;
+  notes: string | null;
+  updated_at: string;
+  preview: { seconds: string; calculation: string; total: string }[];
+}
+
+export interface LearnedPriceItem {
+  id: string;
+  profile_key: string;
+  display_label: string;
+  settings_json: Record<string, string> | null;
+  credits_per_output: string;
+  sample_count: number;
+  source: "observed" | "admin" | string;
+  last_observed_at: string | null;
+  updated_at: string;
+}
+
 export interface AuditLogItem {
   id: string;
   actor_user_id: string | null;
@@ -130,13 +190,89 @@ export interface AuditLogItem {
 
 const TOKEN_KEY = "flow_tracker_admin_token";
 
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+export interface AuthSession {
+  access_token: string;
+  user: UserDetail;
+  must_change_password: boolean;
 }
 
-export function setToken(token: string | null): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+export interface SetupStatus {
+  setup_required: boolean;
+  setup_token_required: boolean;
+}
+
+export interface InviteItem {
+  id: string;
+  status: "active" | "used" | "expired";
+  created_at: string;
+  expires_at: string;
+  used_at: string | null;
+  used_by_email: string | null;
+}
+
+export interface InviteCreated {
+  id: string;
+  code: string;
+  expires_at: string;
+}
+
+export interface ResetCodeCreated {
+  code: string;
+  expires_at: string;
+  target_email: string;
+}
+
+export const PASSWORD_CHANGE_REQUIRED = "Password change required";
+
+export function getToken(): string | null {
+  return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY);
+}
+
+/**
+ * Stores the session token. `remember` keeps it across browser restarts ("Stay signed in");
+ * otherwise it lives only in this tab. When omitted, the token stays wherever it already was.
+ */
+export function setToken(token: string | null, remember?: boolean): void {
+  if (!token) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    return;
+  }
+  const persistent = remember ?? localStorage.getItem(TOKEN_KEY) !== null;
+  (persistent ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+  (persistent ? sessionStorage : localStorage).removeItem(TOKEN_KEY);
+}
+
+let unauthorizedHandler: ((message?: string) => void) | null = null;
+
+const BACKEND_UNREACHABLE =
+  "Cannot reach the backend. Start it with: cd backend, then .\\.venv\\Scripts\\Activate.ps1, then uvicorn app.main:app --reload --port 8000";
+
+/** Lets the app return to the sign-in screen whenever the server rejects the session. */
+export function onUnauthorized(handler: ((message?: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+/** Turns FastAPI error bodies (a string, or a list of validation errors) into readable text. */
+function formatErrorDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "msg" in item) {
+          const loc = Array.isArray((item as { loc?: unknown[] }).loc)
+            ? ((item as { loc: unknown[] }).loc.filter((p) => p !== "body").join(" "))
+            : "";
+          const msg = String((item as { msg: unknown }).msg);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join("; ");
+  }
+  return fallback;
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -149,29 +285,71 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const resp = await fetch(path, { ...init, headers });
-  if (resp.status === 401) {
-    setToken(null);
+  let resp: Response;
+  try {
+    resp = await fetch(path, { ...init, headers });
+  } catch {
+    throw new Error(BACKEND_UNREACHABLE);
   }
+
   if (resp.status === 204) return undefined as T;
   if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
+    let detail: unknown;
+    let rawBody = "";
     try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      rawBody = await resp.text();
+      detail = (JSON.parse(rawBody) as { detail?: unknown }).detail;
     } catch {
-      // ignore
+      // body was empty or not JSON
     }
-    throw new Error(detail);
+    // Only an authenticated request that is refused means the session ended; a wrong password on the
+    // sign-in form is also a 401 but carries no token.
+    if (resp.status === 401 && token) {
+      setToken(null);
+      const reason = typeof detail === "string" && detail.startsWith("Session is no longer valid") ? detail : undefined;
+      unauthorizedHandler?.(reason);
+    }
+    // The dev server answers with an empty 5xx when it cannot reach the backend at all.
+    if (resp.status >= 500 && !rawBody.trim()) {
+      throw new Error(BACKEND_UNREACHABLE);
+    }
+    throw new Error(formatErrorDetail(detail, `Request failed (HTTP ${resp.status})`));
   }
   return (await resp.json()) as T;
 }
 
 export const api = {
-  login: (email: string, password: string) =>
-    apiFetch<{ access_token: string; user: UserDetail }>("/api/v1/auth/login", {
+  login: (email: string, password: string, remember_me = false) =>
+    apiFetch<AuthSession>("/api/v1/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, remember_me }),
+    }),
+  signup: (payload: { display_name: string; email: string; password: string; invite_code: string }) =>
+    apiFetch<AuthSession>("/api/v1/auth/signup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  resetPassword: (email: string, reset_code: string, new_password: string) =>
+    apiFetch<AuthSession>("/api/v1/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ email, reset_code, new_password }),
+    }),
+  invites: () => apiFetch<InviteItem[]>("/api/v1/admin/invites"),
+  createInvite: () => apiFetch<InviteCreated>("/api/v1/admin/invites", { method: "POST" }),
+  revokeInvite: (inviteId: string) =>
+    apiFetch<void>(`/api/v1/admin/invites/${inviteId}`, { method: "DELETE" }),
+  createResetCode: (userId: string) =>
+    apiFetch<ResetCodeCreated>(`/api/v1/admin/users/${userId}/reset-code`, { method: "POST" }),
+  setupStatus: () => apiFetch<SetupStatus>("/api/v1/auth/setup-status"),
+  setup: (payload: { display_name: string; email: string; password: string; setup_token?: string }) =>
+    apiFetch<AuthSession>("/api/v1/auth/setup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  changePassword: (current_password: string, new_password: string) =>
+    apiFetch<AuthSession>("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
     }),
   me: () => apiFetch<UserDetail>("/api/v1/auth/me"),
   summary: () => apiFetch<DashboardSummaryResponse>("/api/v1/admin/summary"),
@@ -205,6 +383,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   events: (query = "") => apiFetch<AdminEventItem[]>(`/api/v1/admin/events${query}`),
+  userTrackRecord: (userId?: string) =>
+    apiFetch<UserTrackRecord[]>(
+      userId ? `/api/v1/admin/user-track-record?user_id=${encodeURIComponent(userId)}` : "/api/v1/admin/user-track-record",
+    ),
   correctEvent: (
     eventId: string,
     payload: { status?: string; manual_net_estimate?: string; refund_status?: string; reason: string },
@@ -235,7 +417,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   auditLog: () => apiFetch<AuditLogItem[]>("/api/v1/admin/audit-log"),
-  exportCsvUrl: () => "/api/v1/admin/reports/export",
+  learnedPrices: () => apiFetch<LearnedPriceItem[]>("/api/v1/admin/learned-prices"),
+  priceCharts: () => apiFetch<PriceChartItem[]>("/api/v1/admin/price-charts"),
+  updateLearnedPrice: (priceId: string, payload: { credits_per_output: string; reason: string }) =>
+    apiFetch<LearnedPriceItem>(`/api/v1/admin/learned-prices/${priceId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  exportCsvUrl: (userId?: string) =>
+    userId ? `/api/v1/admin/reports/export?user_id=${encodeURIComponent(userId)}` : "/api/v1/admin/reports/export",
   deleteUser: (userId: string) =>
     apiFetch<void>(`/api/v1/admin/users/${userId}`, {
       method: "DELETE",

@@ -26,8 +26,7 @@ import app.models  # noqa: E402, F401
 from app.services.bootstrap import ensure_bootstrap_data  # noqa: E402
 
 
-@pytest.fixture()
-def client() -> Generator[TestClient, None, None]:
+def _client_generator(bootstrap_admin: bool) -> Generator[TestClient, None, None]:
     engine = create_engine(
         f"sqlite:///{_tmp_db_path}",
         connect_args={"check_same_thread": False},
@@ -43,8 +42,9 @@ def client() -> Generator[TestClient, None, None]:
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
 
-    with TestingSessionLocal() as db:
-        ensure_bootstrap_data(db)
+    if bootstrap_admin:
+        with TestingSessionLocal() as db:
+            ensure_bootstrap_data(db)
 
     def override_get_db() -> Generator[Session, None, None]:
         db = TestingSessionLocal()
@@ -60,6 +60,17 @@ def client() -> Generator[TestClient, None, None]:
         yield test_client
 
     engine.dispose()
+
+
+@pytest.fixture()
+def client() -> Generator[TestClient, None, None]:
+    yield from _client_generator(bootstrap_admin=True)
+
+
+@pytest.fixture()
+def empty_client() -> Generator[TestClient, None, None]:
+    """A brand-new server: no admin exists yet, so the first-run setup is available."""
+    yield from _client_generator(bootstrap_admin=False)
 
 
 @pytest.fixture()

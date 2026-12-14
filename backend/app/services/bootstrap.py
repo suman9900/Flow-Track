@@ -1,35 +1,64 @@
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.security import hash_password
+from app.core.security import hash_password, validate_password_strength
 from app.models.models import SelectorConfig, User
 from app.services.audit import record_audit_event
+from app.services.price_charts import ensure_default_price_charts
+
+logger = logging.getLogger(__name__)
+
+
+def _bootstrap_admin_from_environment(db: Session) -> None:
+    """Create the first admin from ADMIN_BOOTSTRAP_* variables, for unattended installs only.
+
+    Nothing is created when the variables are empty (the normal case): the first admin then creates
+    their own account on the sign-in page. A weak or placeholder password is refused.
+    """
+    settings = get_settings()
+    email = settings.ADMIN_BOOTSTRAP_EMAIL.strip().lower()
+    password = settings.ADMIN_BOOTSTRAP_PASSWORD
+    if not email or not password:
+        return
+
+    if db.scalar(select(User).where(User.role == "admin").limit(1)) is not None:
+        return
+
+    problems = validate_password_strength(password)
+    if problems:
+        logger.warning(
+            "ADMIN_BOOTSTRAP_PASSWORD was rejected (%s) - no admin was created. "
+            "Remove the variable and create the admin on the sign-in page instead.",
+            " ".join(problems),
+        )
+        return
+
+    admin = User(
+        display_name=settings.ADMIN_BOOTSTRAP_NAME,
+        email=email,
+        password_hash=hash_password(password),
+        role="admin",
+        active=True,
+    )
+    db.add(admin)
+    db.flush()
+    record_audit_event(
+        db,
+        action="admin_bootstrapped",
+        entity_type="user",
+        entity_id=admin.id,
+        actor_user_id=admin.id,
+        metadata={"email": admin.email},
+    )
 
 
 def ensure_bootstrap_data(db: Session) -> None:
-    """Create initial admin user and default unverified selector stub if missing."""
+    """Seed the optional environment admin and the default selector config / price charts."""
     settings = get_settings()
-
-    existing_admin = db.scalar(select(User).where(User.role == "admin").limit(1))
-    if existing_admin is None:
-        admin = User(
-            display_name=settings.ADMIN_BOOTSTRAP_NAME,
-            email=settings.ADMIN_BOOTSTRAP_EMAIL.strip().lower(),
-            password_hash=hash_password(settings.ADMIN_BOOTSTRAP_PASSWORD),
-            role="admin",
-            active=True,
-        )
-        db.add(admin)
-        db.flush()
-        record_audit_event(
-            db,
-            action="admin_bootstrapped",
-            entity_type="user",
-            entity_id=admin.id,
-            actor_user_id=admin.id,
-            metadata={"email": admin.email},
-        )
+    _bootstrap_admin_from_environment(db)
 
     existing_selector = db.scalar(select(SelectorConfig).where(SelectorConfig.is_active.is_(True)).limit(1))
     if existing_selector is None:
@@ -50,5 +79,7 @@ def ensure_bootstrap_data(db: Session) -> None:
             notes="Verified against flow.google.com DOM.",
         )
         db.add(stub)
+
+    ensure_default_price_charts(db)
 
     db.commit()

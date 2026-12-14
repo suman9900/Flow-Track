@@ -15,21 +15,26 @@ from app.core.security import (
     hash_password,
     hash_secret_token,
     utc_now,
+    validate_password_strength,
 )
 from app.db.session import get_db
-from app.models.models import AuditLog, Device, GenerationEvent, PairingCode, User
+from app.models.models import AuditLog, AuthCode, Device, GenerationEvent, PairingCode, User
 from app.schemas.schemas import (
     AuditLogItem,
     DeviceAdminItem,
     DeviceAdminUpdateRequest,
+    InviteCreateResponse,
+    InviteItem,
     PairingCodeCreateRequest,
     PairingCodeCreateResponse,
     PairingCodeItem,
+    ResetCodeResponse,
     UserCreateRequest,
     UserDetail,
     UserUpdateRequest,
 )
 from app.services.audit import record_audit_event
+from app.services.auth_codes import RESET, SIGNUP, code_status, create_auth_code
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -90,6 +95,10 @@ def create_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Admin users require both email and password",
         )
+    if payload.password:
+        problems = validate_password_strength(payload.password, email=normalized_email)
+        if problems:
+            raise HTTPException(status_code=422, detail=" ".join(problems))
 
     user = User(
         display_name=payload.display_name.strip(),
@@ -156,6 +165,11 @@ def update_user(
         user.active = payload.active
         changes["active"] = payload.active
     if payload.role is not None:
+        if payload.role == "admin" and not user.password_hash:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This user has no password, so they cannot become an admin. Create a separate admin account instead.",
+            )
         user.role = payload.role
         changes["role"] = payload.role
     if payload.daily_credit_budget is not None:
@@ -191,6 +205,107 @@ def update_user(
         created_at=user.created_at,
         device_count=device_count,
     )
+
+
+@router.post("/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
+def create_admin_invite(
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> InviteCreateResponse:
+    """One-time code that lets one person create their own admin account on the sign-up form."""
+    settings = get_settings()
+    row, raw = create_auth_code(
+        db, purpose=SIGNUP, ttl=timedelta(hours=settings.INVITE_EXPIRE_HOURS), created_by=admin.id
+    )
+    record_audit_event(
+        db,
+        action="admin_invite_created",
+        entity_type="auth_code",
+        entity_id=row.id,
+        actor_user_id=admin.id,
+        metadata={"expires_at": row.expires_at.isoformat()},
+    )
+    db.commit()
+    return InviteCreateResponse(id=row.id, code=raw, expires_at=row.expires_at)
+
+
+@router.get("/invites", response_model=list[InviteItem])
+def list_admin_invites(
+    _admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[InviteItem]:
+    rows = db.scalars(
+        select(AuthCode).where(AuthCode.purpose == SIGNUP).order_by(AuthCode.created_at.desc()).limit(50)
+    ).all()
+    users = {u.id: u for u in db.scalars(select(User)).all()}
+    return [
+        InviteItem(
+            id=r.id,
+            status=code_status(r),
+            created_at=r.created_at,
+            expires_at=r.expires_at,
+            used_at=r.used_at,
+            used_by_email=users[r.used_by_user_id].email if r.used_by_user_id in users else None,
+        )
+        for r in rows
+    ]
+
+
+@router.delete("/invites/{invite_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_admin_invite(
+    invite_id: uuid.UUID,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    row = db.get(AuthCode, invite_id)
+    if row is None or row.purpose != SIGNUP:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invite not found")
+    if row.used_at is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This invite was already used")
+    row.expires_at = utc_now()
+    record_audit_event(
+        db,
+        action="admin_invite_revoked",
+        entity_type="auth_code",
+        entity_id=row.id,
+        actor_user_id=admin.id,
+    )
+    db.commit()
+
+
+@router.post("/users/{user_id}/reset-code", response_model=ResetCodeResponse, status_code=status.HTTP_201_CREATED)
+def create_admin_reset_code(
+    user_id: uuid.UUID,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> ResetCodeResponse:
+    """One-time code another admin can use on "Forgot password" (there is no email service)."""
+    target = db.get(User, user_id)
+    if target is None or target.role != "admin" or not target.email:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admin not found")
+    if target.id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Use \"Change password\" for your own account.",
+        )
+    settings = get_settings()
+    row, raw = create_auth_code(
+        db,
+        purpose=RESET,
+        ttl=timedelta(minutes=settings.RESET_CODE_EXPIRE_MINUTES),
+        created_by=admin.id,
+        target_user_id=target.id,
+    )
+    record_audit_event(
+        db,
+        action="admin_reset_code_created",
+        entity_type="user",
+        entity_id=target.id,
+        actor_user_id=admin.id,
+        metadata={"expires_at": row.expires_at.isoformat()},
+    )
+    db.commit()
+    return ResetCodeResponse(code=raw, expires_at=row.expires_at, target_email=target.email)
 
 
 @router.post("/pairing-codes", response_model=PairingCodeCreateResponse, status_code=status.HTTP_201_CREATED)

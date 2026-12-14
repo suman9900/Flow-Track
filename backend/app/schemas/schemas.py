@@ -14,6 +14,8 @@ class ORMModel(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=1, max_length=256)
+    # True keeps the session for REMEMBER_ME_DAYS instead of the normal short session.
+    remember_me: bool = False
 
 
 class UserSummary(ORMModel):
@@ -31,6 +33,59 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserSummary
+    # True when the admin signed in with a known default password and must choose their own.
+    must_change_password: bool = False
+
+
+class SetupStatusResponse(BaseModel):
+    setup_required: bool
+    setup_token_required: bool = False
+
+
+class SetupRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=1, max_length=256)
+    setup_token: Optional[str] = Field(default=None, max_length=256)
+
+
+class SignupRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=1, max_length=256)
+    invite_code: str = Field(min_length=1, max_length=64)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    reset_code: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+class InviteCreateResponse(BaseModel):
+    id: uuid.UUID
+    code: str
+    expires_at: datetime
+
+
+class InviteItem(BaseModel):
+    id: uuid.UUID
+    status: str  # active | used | expired
+    created_at: datetime
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+    used_by_email: Optional[str] = None
+
+
+class ResetCodeResponse(BaseModel):
+    code: str
+    expires_at: datetime
+    target_email: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
 
 
 # --- Users (Admin) ---

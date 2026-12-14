@@ -8,19 +8,32 @@ from app.db.session import get_db
 from app.models.models import BalanceSnapshot, Device, GenerationEvent
 from app.schemas.accounting import (
     BalanceSnapshotCreateRequest,
-    BalanceSnapshotOut,
+    DeviceBalanceSnapshotOut,
     EventBatchRequest,
     EventBatchResponse,
     EventSubmitRequest,
     EventSubmitResponse,
+    GenerationCreditAttribution,
 )
 from app.services.accounting import (
     as_utc,
+    attribute_balance_drop,
     calculate_or_update_estimate,
     detect_concurrent_window,
+    ensure_price_profile,
 )
 
 router = APIRouter(tags=["events"])
+
+# A generation only moves forward: a late "unknown"/"initiated" report must never overwrite a result.
+_TERMINAL_STATUSES = ("completed", "failed", "cancelled")
+_STATUS_RANK = {"initiated": 0, "pending": 1, "unknown": 2, "completed": 3, "failed": 3, "cancelled": 3}
+
+
+def _is_status_regression(current: str, incoming: str) -> bool:
+    if current in _TERMINAL_STATUSES:
+        return incoming not in _TERMINAL_STATUSES or incoming == current
+    return _STATUS_RANK.get(incoming, 0) < _STATUS_RANK.get(current, 0)
 
 
 def _upsert_device_event(
@@ -35,7 +48,11 @@ def _upsert_device_event(
     if existing is not None:
         # Idempotent: only advance lifecycle state if the same device reports a newer terminal/progress state.
         dedup = True
-        if existing.device_id == device.id and payload.status != existing.status:
+        if (
+            existing.device_id == device.id
+            and payload.status != existing.status
+            and not _is_status_regression(existing.status, payload.status)
+        ):
             existing.status = payload.status
             if payload.output_count is not None:
                 existing.output_count = payload.output_count
@@ -43,6 +60,8 @@ def _upsert_device_event(
                 existing.completed_at = as_utc(payload.completed_at)
             if payload.detection_confidence:
                 existing.detection_confidence = payload.detection_confidence
+            if existing.price_profile_key is None:
+                ensure_price_profile(existing)
             est = calculate_or_update_estimate(db, existing)
             db.flush()
             return EventSubmitResponse(
@@ -87,6 +106,7 @@ def _upsert_device_event(
         concurrent_window=False,
     )
     event.concurrent_window = detect_concurrent_window(db, event)
+    ensure_price_profile(event)
     db.add(event)
     db.flush()
 
@@ -131,13 +151,21 @@ def submit_events_batch(
     )
 
 
-@router.post("/device/balance-snapshots", response_model=BalanceSnapshotOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/device/balance-snapshots",
+    response_model=DeviceBalanceSnapshotOut,
+    status_code=status.HTTP_201_CREATED,
+)
 def submit_device_ui_balance_snapshot(
     payload: BalanceSnapshotCreateRequest,
     device: Device = Depends(get_current_device),
     db: Session = Depends(get_db),
-) -> BalanceSnapshotOut:
-    """Record a passive UI-observed shared-account balance snapshot from a paired device."""
+) -> DeviceBalanceSnapshotOut:
+    """Record a passive UI-observed shared-account balance snapshot from a paired device.
+
+    If the balance dropped since the previous snapshot of the same account, the drop is
+    attributed to the generation event(s) that caused it (per-generation credits).
+    """
     snapshot = BalanceSnapshot(
         account_label=payload.account_label,
         observed_at=as_utc(payload.observed_at) if payload.observed_at else utc_now(),
@@ -148,6 +176,24 @@ def submit_device_ui_balance_snapshot(
         created_by=device.user_id,
     )
     db.add(snapshot)
+    db.flush()
+
+    attributed = attribute_balance_drop(db, snapshot)
+    attributions = [
+        GenerationCreditAttribution(
+            event_id=ev.id,
+            client_event_id=ev.client_event_id,
+            model=ev.model,
+            observed_credits=ev.observed_credits,
+            method=ev.observed_credits_method or "balance_delta",
+            balance_before=ev.balance_before,
+            balance_after=ev.balance_after,
+        )
+        for ev in attributed
+    ]
+
     db.commit()
     db.refresh(snapshot)
-    return BalanceSnapshotOut.model_validate(snapshot)
+    out = DeviceBalanceSnapshotOut.model_validate(snapshot)
+    out.attributed_events = attributions
+    return out

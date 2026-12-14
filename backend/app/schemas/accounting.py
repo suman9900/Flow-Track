@@ -86,6 +86,13 @@ class AdminEventItem(ORMModel):
     source: str
     selector_version: Optional[str] = None
     concurrent_window: bool
+    observed_credits: Optional[Decimal] = None
+    observed_credits_method: Optional[str] = None
+    balance_before: Optional[Decimal] = None
+    balance_after: Optional[Decimal] = None
+    price_profile_key: Optional[str] = None
+    credit_breakdown: Optional[str] = None  # e.g. "(10 × 3) + (3 × 6)" from the price chart
+    chart_issue: Optional[str] = None  # e.g. duration outside the chart's supported range
     estimate: Optional[CreditEstimateOut] = None
 
 
@@ -95,6 +102,72 @@ class AdminEventCorrectionRequest(BaseModel):
     refund_status: Optional[RefundStatus] = None
     refund_estimate: Optional[Decimal] = Field(default=None, ge=0)
     manual_net_estimate: Optional[Decimal] = Field(default=None, ge=0)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+# --- Official price charts (per-second tiers) ---
+class PriceChartTier(BaseModel):
+    up_to_seconds: Decimal = Field(gt=0)
+    credits_per_second: Decimal = Field(ge=0)
+
+
+class PriceChartPreviewRow(BaseModel):
+    seconds: str
+    calculation: str
+    total: str
+
+
+class PriceChartOut(ORMModel):
+    id: uuid.UUID
+    model_name: str
+    media_type: str
+    resolution: str
+    tiers_json: list[dict[str, Any]]
+    min_seconds: Decimal
+    max_seconds: Decimal
+    is_default: bool
+    active: bool
+    notes: Optional[str] = None
+    updated_at: datetime
+    preview: list[PriceChartPreviewRow] = []
+
+
+class PriceChartCreateRequest(BaseModel):
+    model_name: str = Field(min_length=1, max_length=100)
+    media_type: Literal["video", "image"] = "video"
+    resolution: str = Field(min_length=2, max_length=20)
+    tiers: list[PriceChartTier] = Field(min_length=1, max_length=10)
+    min_seconds: Decimal = Field(gt=0)
+    max_seconds: Decimal = Field(gt=0)
+    is_default: bool = False
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class PriceChartUpdateRequest(BaseModel):
+    tiers: Optional[list[PriceChartTier]] = Field(default=None, min_length=1, max_length=10)
+    min_seconds: Optional[Decimal] = Field(default=None, gt=0)
+    max_seconds: Optional[Decimal] = Field(default=None, gt=0)
+    is_default: Optional[bool] = None
+    active: Optional[bool] = None
+    notes: Optional[str] = Field(default=None, max_length=1000)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+# --- Learned prices per settings profile ---
+class LearnedPriceOut(ORMModel):
+    id: uuid.UUID
+    profile_key: str
+    display_label: str
+    settings_json: Optional[dict[str, Any]] = None
+    credits_per_output: Decimal
+    sample_count: int
+    source: str
+    last_observed_at: Optional[datetime] = None
+    updated_at: datetime
+
+
+class LearnedPriceUpdateRequest(BaseModel):
+    credits_per_output: Decimal = Field(gt=0)
     reason: str = Field(min_length=3, max_length=500)
 
 
@@ -157,6 +230,20 @@ class BalanceSnapshotOut(ORMModel):
     created_at: datetime
 
 
+class GenerationCreditAttribution(BaseModel):
+    event_id: uuid.UUID
+    client_event_id: Optional[str] = None
+    model: Optional[str] = None
+    observed_credits: Decimal
+    method: str
+    balance_before: Decimal
+    balance_after: Decimal
+
+
+class DeviceBalanceSnapshotOut(BalanceSnapshotOut):
+    attributed_events: list[GenerationCreditAttribution] = []
+
+
 class ReconciliationCreateRequest(BaseModel):
     start_snapshot_id: uuid.UUID
     end_snapshot_id: uuid.UUID
@@ -206,6 +293,30 @@ class DailyUsagePoint(BaseModel):
     date: str
     event_count: int
     estimated_credits: Decimal
+
+
+class UserDailyTrackPoint(BaseModel):
+    date: str
+    total_generations: int
+    videos_generated: int
+    completed_count: int
+    failed_count: int
+    credits_used: Decimal
+
+
+class UserTrackRecord(BaseModel):
+    user_id: uuid.UUID
+    display_name: str
+    active: bool
+    daily_credit_budget: Optional[Decimal] = None
+    total_generations: int
+    videos_generated: int
+    completed_count: int
+    failed_count: int
+    total_credits_used: Decimal
+    active_days: int
+    avg_credits_per_day: Decimal
+    daily: list[UserDailyTrackPoint]
 
 
 class DashboardSummaryResponse(BaseModel):

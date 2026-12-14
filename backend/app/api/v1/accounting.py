@@ -2,7 +2,7 @@ import csv
 import io
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
@@ -20,6 +20,8 @@ from app.models.models import (
     CreditRate,
     Device,
     GenerationEvent,
+    LearnedPrice,
+    PriceChart,
     ReconciliationRun,
     User,
 )
@@ -34,19 +36,30 @@ from app.schemas.accounting import (
     CreditRateUpdateRequest,
     DailyUsagePoint,
     DashboardSummaryResponse,
+    LearnedPriceOut,
+    LearnedPriceUpdateRequest,
+    PriceChartCreateRequest,
+    PriceChartOut,
+    PriceChartPreviewRow,
+    PriceChartUpdateRequest,
     ProRataUserShare,
     ReconciliationCreateRequest,
     ReconciliationOut,
     TagUsageSummary,
+    UserDailyTrackPoint,
+    UserTrackRecord,
     UserUsageSummary,
 )
 from app.services.accounting import (
     CALCULATION_VERSION,
+    _event_outputs,
     as_utc,
     calculate_or_update_estimate,
     recalculate_unpriced_events,
+    refresh_profile_estimates,
 )
 from app.services.audit import record_audit_event
+from app.services.price_charts import chart_preview_rows, chart_quote_for_event
 
 router = APIRouter(prefix="/admin", tags=["admin-accounting"])
 
@@ -71,6 +84,7 @@ def _build_admin_event_items(
         u = user_map.get(ev.user_id)
         d = device_map.get(ev.device_id)
         est = est_map.get(ev.id)
+        quote = chart_quote_for_event(db, ev)
         items.append(
             AdminEventItem(
                 id=ev.id,
@@ -94,6 +108,13 @@ def _build_admin_event_items(
                 source=ev.source,
                 selector_version=ev.selector_version,
                 concurrent_window=ev.concurrent_window,
+                observed_credits=ev.observed_credits,
+                observed_credits_method=ev.observed_credits_method,
+                balance_before=ev.balance_before,
+                balance_after=ev.balance_after,
+                price_profile_key=ev.price_profile_key,
+                credit_breakdown=quote.breakdown if quote and quote.cost is not None else None,
+                chart_issue=quote.reason if quote else None,
                 estimate=CreditEstimateOut.model_validate(est) if est else None,
             )
         )
@@ -207,6 +228,122 @@ def get_dashboard_summary(
     )
 
 
+def _is_video_event(event: GenerationEvent) -> bool:
+    if event.event_type and "video" in event.event_type.lower():
+        return True
+    if event.model and event.model.strip().lower().startswith("video"):
+        return True
+    return False
+
+
+@router.get("/user-track-record", response_model=list[UserTrackRecord])
+def get_user_track_record(
+    user_id: Optional[uuid.UUID] = Query(default=None),
+    start_at: Optional[datetime] = Query(default=None),
+    end_at: Optional[datetime] = Query(default=None),
+    tz_offset_minutes: int = Query(default=330, ge=-720, le=840),
+    _admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[UserTrackRecord]:
+    """Per-user generation track record: videos generated, failed generations, and credits used per day."""
+    user_stmt = select(User).order_by(User.created_at.asc())
+    if user_id is not None:
+        user_stmt = user_stmt.where(User.id == user_id)
+    users = db.scalars(user_stmt).all()
+
+    event_stmt = select(GenerationEvent)
+    if user_id is not None:
+        event_stmt = event_stmt.where(GenerationEvent.user_id == user_id)
+    if start_at is not None:
+        event_stmt = event_stmt.where(GenerationEvent.detected_at >= as_utc(start_at))
+    if end_at is not None:
+        event_stmt = event_stmt.where(GenerationEvent.detected_at <= as_utc(end_at))
+    events = db.scalars(event_stmt).all()
+
+    event_ids = [e.id for e in events]
+    est_map = (
+        {
+            est.event_id: est
+            for est in db.scalars(select(CreditEstimate).where(CreditEstimate.event_id.in_(event_ids))).all()
+        }
+        if event_ids
+        else {}
+    )
+
+    tz_delta = timedelta(minutes=tz_offset_minutes)
+
+    def _empty_bucket() -> dict:
+        return {
+            "total": 0,
+            "videos": 0,
+            "completed": 0,
+            "failed": 0,
+            "credits": Decimal("0"),
+        }
+
+    per_user_daily: dict[uuid.UUID, dict[str, dict]] = {u.id: {} for u in users}
+    per_user_totals: dict[uuid.UUID, dict] = {u.id: _empty_bucket() for u in users}
+
+    for ev in events:
+        if ev.user_id not in per_user_totals:
+            continue
+        est = est_map.get(ev.id)
+        credits = Decimal(est.net_estimate) if (est and est.net_estimate is not None) else Decimal("0")
+        day_key = (as_utc(ev.detected_at) + tz_delta).date().isoformat()
+        is_failed = ev.status == "failed"
+        is_completed = ev.status == "completed"
+        video_outputs = int(_event_outputs(ev)) if (_is_video_event(ev) and ev.status not in ("failed", "cancelled")) else 0
+
+        day_bucket = per_user_daily[ev.user_id].setdefault(day_key, _empty_bucket())
+        for bucket in (per_user_totals[ev.user_id], day_bucket):
+            bucket["total"] += 1
+            bucket["videos"] += video_outputs
+            if is_completed:
+                bucket["completed"] += 1
+            if is_failed:
+                bucket["failed"] += 1
+            bucket["credits"] += credits
+
+    records: list[UserTrackRecord] = []
+    for u in users:
+        totals = per_user_totals[u.id]
+        daily_map = per_user_daily[u.id]
+        active_days = len(daily_map)
+        avg_per_day = (
+            (totals["credits"] / Decimal(active_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if active_days > 0
+            else Decimal("0")
+        )
+        daily_points = [
+            UserDailyTrackPoint(
+                date=day,
+                total_generations=vals["total"],
+                videos_generated=vals["videos"],
+                completed_count=vals["completed"],
+                failed_count=vals["failed"],
+                credits_used=vals["credits"],
+            )
+            for day, vals in sorted(daily_map.items(), reverse=True)
+        ]
+        records.append(
+            UserTrackRecord(
+                user_id=u.id,
+                display_name=u.display_name,
+                active=u.active,
+                daily_credit_budget=u.daily_credit_budget,
+                total_generations=totals["total"],
+                videos_generated=totals["videos"],
+                completed_count=totals["completed"],
+                failed_count=totals["failed"],
+                total_credits_used=totals["credits"],
+                active_days=active_days,
+                avg_credits_per_day=avg_per_day,
+                daily=daily_points,
+            )
+        )
+    return records
+
+
 @router.get("/events", response_model=list[AdminEventItem])
 def list_admin_events(
     user_id: Optional[uuid.UUID] = Query(default=None),
@@ -264,6 +401,8 @@ def correct_event(
 
     if payload.refund_status is not None:
         est.refund_status = payload.refund_status
+    elif payload.status in ("failed", "cancelled") and est.refund_status == "none":
+        est.refund_status = "pending"
     if payload.refund_estimate is not None:
         est.refund_estimate = payload.refund_estimate
         if est.gross_estimate is not None:
@@ -272,11 +411,11 @@ def correct_event(
         est.net_estimate = payload.manual_net_estimate
         est.needs_rate_review = False
         est.manual_override_reason = payload.reason
+        est.calculation_version = CALCULATION_VERSION
     elif payload.refund_status == "confirmed" and payload.refund_estimate is None and est.gross_estimate is not None:
         est.refund_estimate = Decimal(est.gross_estimate)
         est.net_estimate = Decimal("0")
 
-    est.calculation_version = CALCULATION_VERSION
     est.calculated_at = utc_now()
 
     record_audit_event(
@@ -389,6 +528,189 @@ def recalculate_events(
     )
     db.commit()
     return {"recalculated": recalculated}
+
+
+def _price_chart_out(chart: PriceChart) -> PriceChartOut:
+    out = PriceChartOut.model_validate(chart)
+    out.preview = [PriceChartPreviewRow(**row) for row in chart_preview_rows(chart)]
+    return out
+
+
+def _reprice_all_unoverridden_events(db: Session) -> int:
+    events = db.scalars(select(GenerationEvent).order_by(GenerationEvent.detected_at.desc()).limit(5000)).all()
+    for ev in events:
+        calculate_or_update_estimate(db, ev)
+    return len(events)
+
+
+def _validate_chart(tiers: list[dict], min_seconds: Decimal, max_seconds: Decimal) -> None:
+    if min_seconds > max_seconds:
+        raise HTTPException(status_code=422, detail="min_seconds must be <= max_seconds")
+    if max(Decimal(str(t["up_to_seconds"])) for t in tiers) < max_seconds:
+        raise HTTPException(status_code=422, detail="Tiers must cover durations up to max_seconds")
+
+
+@router.get("/price-charts", response_model=list[PriceChartOut])
+def list_price_charts(
+    _admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[PriceChartOut]:
+    charts = db.scalars(select(PriceChart).order_by(PriceChart.model_name, PriceChart.resolution)).all()
+    return [_price_chart_out(c) for c in charts]
+
+
+@router.post("/price-charts", response_model=PriceChartOut, status_code=status.HTTP_201_CREATED)
+def create_price_chart(
+    payload: PriceChartCreateRequest,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> PriceChartOut:
+    tiers = [{"up_to_seconds": float(t.up_to_seconds), "credits_per_second": float(t.credits_per_second)} for t in payload.tiers]
+    _validate_chart(tiers, payload.min_seconds, payload.max_seconds)
+    resolution = payload.resolution.strip().lower()
+    existing = db.scalar(
+        select(PriceChart).where(
+            PriceChart.model_name == payload.model_name.strip(),
+            PriceChart.resolution == resolution,
+            PriceChart.media_type == payload.media_type,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="A chart for this model/resolution already exists")
+    if payload.is_default:
+        for other in db.scalars(
+            select(PriceChart).where(PriceChart.resolution == resolution, PriceChart.media_type == payload.media_type)
+        ).all():
+            other.is_default = False
+
+    chart = PriceChart(
+        model_name=payload.model_name.strip(),
+        media_type=payload.media_type,
+        resolution=resolution,
+        tiers_json=tiers,
+        min_seconds=payload.min_seconds,
+        max_seconds=payload.max_seconds,
+        is_default=payload.is_default,
+        notes=payload.notes,
+    )
+    db.add(chart)
+    db.flush()
+    record_audit_event(
+        db,
+        action="price_chart_created",
+        entity_type="price_chart",
+        entity_id=chart.id,
+        actor_user_id=admin.id,
+        metadata={"model": chart.model_name, "resolution": chart.resolution, "tiers": tiers},
+    )
+    _reprice_all_unoverridden_events(db)
+    db.commit()
+    db.refresh(chart)
+    return _price_chart_out(chart)
+
+
+@router.patch("/price-charts/{chart_id}", response_model=PriceChartOut)
+def update_price_chart(
+    chart_id: uuid.UUID,
+    payload: PriceChartUpdateRequest,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> PriceChartOut:
+    chart = db.get(PriceChart, chart_id)
+    if chart is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Price chart not found")
+
+    before = {
+        "tiers": chart.tiers_json,
+        "min_seconds": str(chart.min_seconds),
+        "max_seconds": str(chart.max_seconds),
+        "is_default": chart.is_default,
+        "active": chart.active,
+    }
+    tiers = (
+        [{"up_to_seconds": float(t.up_to_seconds), "credits_per_second": float(t.credits_per_second)} for t in payload.tiers]
+        if payload.tiers is not None
+        else chart.tiers_json
+    )
+    min_s = payload.min_seconds if payload.min_seconds is not None else Decimal(chart.min_seconds)
+    max_s = payload.max_seconds if payload.max_seconds is not None else Decimal(chart.max_seconds)
+    _validate_chart(tiers, min_s, max_s)
+
+    chart.tiers_json = tiers
+    chart.min_seconds = min_s
+    chart.max_seconds = max_s
+    if payload.active is not None:
+        chart.active = payload.active
+    if payload.notes is not None:
+        chart.notes = payload.notes
+    if payload.is_default is not None:
+        if payload.is_default:
+            for other in db.scalars(
+                select(PriceChart).where(
+                    PriceChart.resolution == chart.resolution,
+                    PriceChart.media_type == chart.media_type,
+                    PriceChart.id != chart.id,
+                )
+            ).all():
+                other.is_default = False
+        chart.is_default = payload.is_default
+
+    record_audit_event(
+        db,
+        action="price_chart_updated",
+        entity_type="price_chart",
+        entity_id=chart.id,
+        actor_user_id=admin.id,
+        metadata={"before": before, "reason": payload.reason},
+    )
+    db.flush()
+    _reprice_all_unoverridden_events(db)
+    db.commit()
+    db.refresh(chart)
+    return _price_chart_out(chart)
+
+
+@router.get("/learned-prices", response_model=list[LearnedPriceOut])
+def list_learned_prices(
+    _admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[LearnedPriceOut]:
+    prices = db.scalars(select(LearnedPrice).order_by(LearnedPrice.display_label.asc())).all()
+    return [LearnedPriceOut.model_validate(p) for p in prices]
+
+
+@router.patch("/learned-prices/{price_id}", response_model=LearnedPriceOut)
+def update_learned_price(
+    price_id: uuid.UUID,
+    payload: LearnedPriceUpdateRequest,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> LearnedPriceOut:
+    price = db.get(LearnedPrice, price_id)
+    if price is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Learned price not found")
+
+    previous = price.credits_per_output
+    price.credits_per_output = payload.credits_per_output
+    price.source = "admin"  # admin-set prices are not overwritten by later observations
+    record_audit_event(
+        db,
+        action="learned_price_set_by_admin",
+        entity_type="learned_price",
+        entity_id=price.id,
+        actor_user_id=admin.id,
+        metadata={
+            "profile": price.profile_key,
+            "previous": str(previous),
+            "new": str(payload.credits_per_output),
+            "reason": payload.reason,
+        },
+    )
+    db.flush()
+    refresh_profile_estimates(db, price.profile_key)
+    db.commit()
+    db.refresh(price)
+    return LearnedPriceOut.model_validate(price)
 
 
 @router.get("/balance-snapshots", response_model=list[BalanceSnapshotOut])
@@ -608,6 +930,11 @@ def export_events_csv(
             "status",
             "output_count",
             "estimated_net_credits",
+            "credit_breakdown",
+            "observed_credits",
+            "observed_credits_method",
+            "balance_before",
+            "balance_after",
             "needs_rate_review",
             "confidence",
             "source",
@@ -627,6 +954,11 @@ def export_events_csv(
                 item.status,
                 item.output_count if item.output_count is not None else "",
                 str(item.estimate.net_estimate) if item.estimate and item.estimate.net_estimate is not None else "",
+                item.credit_breakdown or item.chart_issue or "",
+                str(item.observed_credits) if item.observed_credits is not None else "",
+                item.observed_credits_method or "",
+                str(item.balance_before) if item.balance_before is not None else "",
+                str(item.balance_after) if item.balance_after is not None else "",
                 str(item.estimate.needs_rate_review) if item.estimate else "True",
                 item.detection_confidence,
                 item.source,

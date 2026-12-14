@@ -13,11 +13,10 @@ from app.models.models import Device, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+PASSWORD_CHANGE_REQUIRED = "Password change required"
 
-def get_current_admin(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
-) -> User:
+
+def _load_admin(credentials: Optional[HTTPAuthorizationCredentials], db: Session) -> tuple[User, dict]:
     if credentials is None or not credentials.credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
@@ -32,6 +31,28 @@ def get_current_admin(
     user = db.get(User, user_id)
     if user is None or not user.active or user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
+    # A password change bumps token_version, which signs out every session that was opened before it.
+    if int(payload.get("ver", 0)) != user.token_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session is no longer valid. Sign in again.")
+    return user, payload
+
+
+def get_current_admin(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    user, payload = _load_admin(credentials, db)
+    if payload.get("must_change"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED)
+    return user
+
+
+def get_admin_for_password_change(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Like get_current_admin, but also accepts the restricted token issued after a default-password sign-in."""
+    user, _payload = _load_admin(credentials, db)
     return user
 
 
