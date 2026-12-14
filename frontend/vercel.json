@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://flow-track-puqs.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://flow-track-puqs.onrender.com/health"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
